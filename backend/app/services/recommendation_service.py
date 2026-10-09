@@ -209,6 +209,8 @@ def build_opportunity_list_item(
         whyThis=why_this,
         whyNot=why_not,
         skillGaps=skill_gaps,
+        source_url=opportunity.get("source_url"),
+        application_url=opportunity.get("application_url"),
     )
 
 

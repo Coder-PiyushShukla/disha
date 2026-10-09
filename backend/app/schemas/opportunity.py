@@ -194,6 +194,8 @@ class OpportunityListItem(BaseModel):
     whyThis: list[str] = []
     whyNot: list[str] = []
     skillGaps: list[str] = []
+    source_url: Optional[str] = None
+    application_url: Optional[str] = None
 
 
 class OpportunitySearchRequest(BaseModel):

@@ -55,6 +55,8 @@ interface OppUI {
   whyNot: string[];
   skillGaps: string[];
   matchBreakdown?: Record<string, number>;
+  sourceUrl?: string;
+  applicationUrl?: string;
 }
 
 // Map backend recommendation → UI shape
@@ -79,6 +81,8 @@ function mapRec(rec: any): OppUI {
     whyNot: rec.why_not || [],
     skillGaps: gap.missing_skills || [],
     matchBreakdown: rec.match_breakdown || {},
+    sourceUrl: opp.source_url || '',
+    applicationUrl: opp.application_url || '',
   };
 }
 
@@ -363,8 +367,12 @@ export default function DishaPrototype() {
 
   // ── Open official source ───────────────────────────────────────────────
   const openOfficialSource = () => {
-    if (heroOpp) {
-      window.open(`http://localhost:8000/api/v1/opportunities/${heroOpp.id}`, '_blank');
+    if (heroOpp?.sourceUrl) {
+      window.open(heroOpp.sourceUrl, '_blank');
+    } else if (heroOpp?.applicationUrl) {
+      window.open(heroOpp.applicationUrl, '_blank');
+    } else {
+      showToast('No official source URL available for this opportunity');
     }
   };
 
