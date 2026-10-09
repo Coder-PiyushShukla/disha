@@ -152,6 +152,33 @@ export default function DishaPrototype() {
     openCount: 0, strongMatches: 0, beginnerFriendly: 0, sustainability: 0
   });
 
+  // ── Saved Opportunities ────────────────────────────────────────────────
+  const [savedOppIds, setSavedOppIds] = useState<Set<string>>(new Set());
+  const [savedOpps, setSavedOpps] = useState<OppUI[]>([]);
+  const [myOppsTab, setMyOppsTab] = useState<'saved' | 'applied' | 'completed'>('saved');
+
+  // ── Search & Filters ───────────────────────────────────────────────────
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeFilters, setActiveFilters] = useState<string[]>([]);
+  const [filteredOpps, setFilteredOpps] = useState<OppUI[]>([]);
+
+  // ── Team Finder ────────────────────────────────────────────────────────
+  const [teamCandidates, setTeamCandidates] = useState<any[]>([]);
+  const [isLoadingTeam, setIsLoadingTeam] = useState(false);
+  const [invitedUsers, setInvitedUsers] = useState<Set<string>>(new Set());
+
+  // ── Planner ────────────────────────────────────────────────────────────
+  const [plannerEvents, setPlannerEvents] = useState<any[]>([]);
+  const [plannerConflicts, setPlannerConflicts] = useState<any[]>([]);
+
+  // ── Notifications ──────────────────────────────────────────────────────
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  // ── Toast / feedback ───────────────────────────────────────────────────
+  const [toast, setToast] = useState<string | null>(null);
+  const showToast = (msg: string) => { setToast(msg); setTimeout(() => setToast(null), 3000); };
+
   // ── Fetch recommendations from backend ────────────────────────────────
   const fetchRecommendations = useCallback(async () => {
     setIsLoadingOpps(true);
@@ -233,6 +260,94 @@ export default function DishaPrototype() {
     }
   }, [activeTab, fetchRecommendations]);
 
+  // ── Compute filtered opps whenever search/filter/opps change ──────────
+  useEffect(() => {
+    let result = [...opportunities];
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      result = result.filter(o =>
+        o.title.toLowerCase().includes(q) ||
+        o.organizer.toLowerCase().includes(q) ||
+        o.format.toLowerCase().includes(q)
+      );
+    }
+    if (activeFilters.length > 0) {
+      result = result.filter(o => {
+        return activeFilters.every(f => {
+          const fl = f.toLowerCase();
+          if (fl === 'free') return o.cost.toLowerCase() === 'free';
+          if (fl === 'remote') return o.format.toLowerCase().includes('remote') || o.format.toLowerCase().includes('online');
+          if (fl === 'beginner friendly') return o.skillGaps.length === 0;
+          if (fl.startsWith('sdg')) return o.sustainability !== 'None';
+          return o.title.toLowerCase().includes(fl) || o.format.toLowerCase().includes(fl);
+        });
+      });
+    }
+    setFilteredOpps(result);
+  }, [opportunities, searchQuery, activeFilters]);
+
+  // ── Save / Unsave opportunity ──────────────────────────────────────────
+  const handleSaveOpp = useCallback(async (opp: OppUI) => {
+    try {
+      if (savedOppIds.has(opp.id)) {
+        await api.saved.unsave(opp.id);
+        setSavedOppIds(prev => { const n = new Set(prev); n.delete(opp.id); return n; });
+        setSavedOpps(prev => prev.filter(o => o.id !== opp.id));
+        showToast(`Removed "${opp.title}" from saved`);
+      } else {
+        await api.saved.save(opp.id);
+        setSavedOppIds(prev => new Set(prev).add(opp.id));
+        setSavedOpps(prev => [...prev, opp]);
+        showToast(`Saved "${opp.title}"`);
+      }
+    } catch { showToast('Failed to update saved list'); }
+  }, [savedOppIds]);
+
+  // ── Add to Planner ─────────────────────────────────────────────────────
+  const handleAddToPlanner = useCallback((opp: OppUI) => {
+    const exists = plannerEvents.some(e => e.opportunity_id === opp.id);
+    if (exists) { showToast('Already in your planner'); return; }
+    setPlannerEvents(prev => [...prev, {
+      id: `plan-${Date.now()}`,
+      title: opp.title,
+      event_type: 'opportunity',
+      event_date: opp.deadline,
+      time: '09:00 AM',
+      opportunity_id: opp.id,
+    }]);
+    showToast(`Added "${opp.title}" to planner`);
+  }, [plannerEvents]);
+
+  // ── Fetch team candidates ──────────────────────────────────────────────
+  const fetchTeamCandidates = useCallback(async () => {
+    setIsLoadingTeam(true);
+    try {
+      const oppId = selectedOpp?.id || opportunities[0]?.id || 'opp-001';
+      const res = await api.teams.findMatches(oppId);
+      if (res.success && res.data) {
+        setTeamCandidates((res.data as any).candidates || []);
+      }
+    } catch { /* silent */ } finally { setIsLoadingTeam(false); }
+  }, [selectedOpp, opportunities]);
+
+  // ── Fetch team when entering Team Finder tab ───────────────────────────
+  useEffect(() => {
+    if (activeTab === 'Team Finder' && teamCandidates.length === 0) {
+      fetchTeamCandidates();
+    }
+  }, [activeTab, fetchTeamCandidates]);
+
+  // ── Invite to team ─────────────────────────────────────────────────────
+  const handleInvite = (userId: string, name: string) => {
+    setInvitedUsers(prev => new Set(prev).add(userId));
+    showToast(`Invitation sent to ${name}`);
+  };
+
+  // ── Remove filter tag ──────────────────────────────────────────────────
+  const removeFilter = (tag: string) => {
+    setActiveFilters(prev => prev.filter(f => f !== tag));
+  };
+
   // ── Open detail view ──────────────────────────────────────────────────
   const openDetail = (opp: OppUI) => {
     setSelectedOpp(opp);
@@ -244,6 +359,13 @@ export default function DishaPrototype() {
   const openRoadmap = () => {
     setDrawerOpen("roadmap");
     if (selectedOpp) fetchRoadmap(selectedOpp.id);
+  };
+
+  // ── Open official source ───────────────────────────────────────────────
+  const openOfficialSource = () => {
+    if (heroOpp) {
+      window.open(`http://localhost:8000/api/v1/opportunities/${heroOpp.id}`, '_blank');
+    }
   };
 
   // Convenience: the "hero" opportunity shown on dashboard
@@ -350,21 +472,27 @@ export default function DishaPrototype() {
           <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-primary" size={20} />
           <input
             type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Find free beginner-friendly AI hackathons I can attend remotely..."
             className="w-full bg-panel border border-primary/30 focus:border-primary outline-none rounded-lg py-4 pl-12 pr-4 text-textMain placeholder:text-textSub transition-colors"
           />
         </div>
-        <button className="px-6 py-4 bg-panel border border-panel hover:border-textSub rounded-lg flex items-center gap-2 text-textMain transition-colors">
-          <Filter size={18} /> Filters
+        <button
+          onClick={() => setActiveFilters([])}
+          className="px-6 py-4 bg-panel border border-panel hover:border-textSub rounded-lg flex items-center gap-2 text-textMain transition-colors"
+        >
+          <Filter size={18} /> {activeFilters.length > 0 ? 'Clear Filters' : 'Filters'}
         </button>
       </div>
 
       <div className="flex gap-2 flex-wrap mb-6">
-        {["AI/ML", "Remote", "Free", "Beginner Friendly", "SDG: Climate"].map(tag => (
-          <span key={tag} className="px-3 py-1.5 bg-panel border border-secondary/30 text-secondary rounded-full text-xs font-medium flex items-center gap-1">
-            {tag} <X size={12} className="cursor-pointer" />
+        {activeFilters.map(tag => (
+          <span key={tag} onClick={() => removeFilter(tag)} className="px-3 py-1.5 bg-panel border border-secondary/30 text-secondary rounded-full text-xs font-medium flex items-center gap-1 cursor-pointer hover:bg-secondary/10 transition-colors">
+            {tag} <X size={12} />
           </span>
         ))}
+        {activeFilters.length === 0 && <span className="text-xs text-textSub">No active filters — showing all opportunities</span>}
       </div>
 
       {isLoadingOpps && (
@@ -376,7 +504,7 @@ export default function DishaPrototype() {
         <div className="bg-risk/10 border border-risk/30 rounded-lg p-4 text-risk text-sm mb-4">{oppsError}</div>
       )}
       <div className="grid grid-cols-2 gap-6">
-        {opportunities.map(opp => (
+        {filteredOpps.map(opp => (
           <div
             key={opp.id}
             onClick={() => openDetail(opp)}
@@ -413,7 +541,24 @@ export default function DishaPrototype() {
     </motion.div>
   );
 
-  const renderPlanner = () => (
+  const renderPlanner = () => {
+    const defaultEvents = [
+      { id: 'plan-d1', date: "10 Nov", title: "Docker Workshop", type: "Learning", time: "10:00 AM", conflict: false },
+      { id: 'plan-d2', date: "12 Nov", title: "AI Hackathon Starts", type: "Opportunity", time: "09:00 AM", conflict: true },
+      { id: 'plan-d3', date: "13 Nov", title: "Mid-Semester Exam", type: "Academic", time: "10:00 AM", conflict: true },
+    ];
+    const dynamicEvents = plannerEvents.map(e => ({
+      id: e.id,
+      date: e.event_date || 'TBA',
+      title: e.title,
+      type: e.event_type?.charAt(0).toUpperCase() + e.event_type?.slice(1) || 'Event',
+      time: e.time || '09:00 AM',
+      conflict: false,
+    }));
+    const allEvents = [...defaultEvents, ...dynamicEvents];
+    const hasConflicts = allEvents.filter(e => e.conflict).length >= 2;
+
+    return (
     <motion.div
       key="planner"
       initial={{ opacity: 0, y: 10 }}
@@ -421,25 +566,32 @@ export default function DishaPrototype() {
       exit={{ opacity: 0, y: -10 }}
       className="space-y-8 max-w-4xl"
     >
+      {hasConflicts && (
       <div className="bg-risk/10 border border-risk/30 rounded-lg p-5 flex items-start gap-4">
-        <AlertTriangle className="text-risk shrink-0" size={24} mt-1 />
+        <AlertTriangle className="text-risk shrink-0" size={24} />
         <div>
           <h3 className="text-risk font-medium mb-1">Schedule Conflict Detected</h3>
           <p className="text-sm text-textMain mb-3">Your saved "AI for Sustainable Cities Hackathon" (12-14 Nov) clashes with your "Mid-Semester Exam" (13 Nov).</p>
           <div className="flex gap-3">
-            <button className="px-4 py-2 bg-risk text-white text-xs font-medium rounded hover:bg-risk/90">Prioritize Exam & Drop Hackathon</button>
-            <button className="px-4 py-2 bg-base border border-panel text-textMain text-xs font-medium rounded hover:border-textSub">Find Alternative Hackathons</button>
+            <button
+              onClick={() => {
+                setPlannerEvents(prev => prev.filter(e => e.event_type !== 'opportunity'));
+                showToast('Prioritized exam — hackathon removed from planner');
+              }}
+              className="px-4 py-2 bg-risk text-white text-xs font-medium rounded hover:bg-risk/90"
+            >Prioritize Exam & Drop Hackathon</button>
+            <button
+              onClick={() => { setActiveTab('Explore'); setSelectedView('Main'); }}
+              className="px-4 py-2 bg-base border border-panel text-textMain text-xs font-medium rounded hover:border-textSub"
+            >Find Alternative Hackathons</button>
           </div>
         </div>
       </div>
+      )}
 
       <div className="relative border-l border-panel ml-4 space-y-8 pb-8">
-        {[
-          { date: "10 Nov", title: "Docker Workshop", type: "Learning", time: "10:00 AM" },
-          { date: "12 Nov", title: "AI Hackathon Starts", type: "Opportunity", time: "09:00 AM", conflict: true },
-          { date: "13 Nov", title: "Mid-Semester Exam", type: "Academic", time: "10:00 AM", conflict: true },
-        ].map((event, i) => (
-          <div key={i} className="relative pl-8">
+        {allEvents.map((event, i) => (
+          <div key={event.id || i} className="relative pl-8">
             <div className={`absolute -left-3 top-1 w-6 h-6 rounded-full border-4 border-base flex items-center justify-center ${event.conflict ? 'bg-risk' : 'bg-secondary'}`}></div>
             <div className="text-sm text-textSub mb-1">{event.date} • {event.time}</div>
             <div className={`bg-panel border rounded-lg p-4 ${event.conflict ? 'border-risk/30 shadow-[0_0_15px_rgba(230,57,70,0.1)]' : 'border-panel'}`}>
@@ -450,9 +602,17 @@ export default function DishaPrototype() {
         ))}
       </div>
     </motion.div>
-  );
+    );
+  };
 
-  const renderTeamFinder = () => (
+  const renderTeamFinder = () => {
+    const fallbackCandidates = [
+      { user_id: 'user-sarah-001', display_name: "Sarah J.", career_goal: "Frontend UI/UX", complementary_score: 96, skills: [{name:"React"},{name:"Figma"},{name:"Tailwind"}], reasoning: "Strong match because your ML skills perfectly complement her UI/UX expertise." },
+      { user_id: 'user-rahul-001', display_name: "Rahul M.", career_goal: "Data Analyst", complementary_score: 82, skills: [{name:"Python"},{name:"Pandas"},{name:"Research"}], reasoning: "Good alignment on Python, but both of you lack deployment experience." }
+    ];
+    const candidates = teamCandidates.length > 0 ? teamCandidates : fallbackCandidates;
+
+    return (
     <motion.div
       key="team"
       initial={{ opacity: 0, y: 10 }}
@@ -465,48 +625,67 @@ export default function DishaPrototype() {
           <h3 className="text-lg text-textMain mb-1">Your Target Role: Backend/ML Developer</h3>
           <p className="text-sm text-textSub">AI is finding teammates with complementary skills for the AI Hackathon.</p>
         </div>
-        <button className="px-4 py-2 bg-base border border-panel rounded text-sm text-textMain hover:border-textSub">Update Profile</button>
+        <button onClick={() => { setActiveTab('Profile'); setIsEditingProfile(true); }} className="px-4 py-2 bg-base border border-panel rounded text-sm text-textMain hover:border-textSub">Update Profile</button>
       </div>
 
+      {isLoadingTeam && (
+        <div className="flex items-center gap-3 text-textSub py-8"><Loader2 className="animate-spin" size={20} /> Finding compatible teammates…</div>
+      )}
+
       <div className="grid grid-cols-2 gap-6">
-        {[
-          { name: "Sarah J.", role: "Frontend UI/UX", match: 96, skills: ["React", "Figma", "Tailwind"], missing: "Backend, ML", why: "Strong match because your ML skills perfectly complement her UI/UX expertise." },
-          { name: "Rahul M.", role: "Data Analyst", match: 82, skills: ["Python", "Pandas", "Research"], missing: "Deployment", why: "Good alignment on Python, but both of you lack deployment experience." }
-        ].map((user, i) => (
-          <div key={i} className="bg-panel border border-panel rounded-lg p-6">
+        {candidates.map((user: any, i: number) => {
+          const userId = user.user_id || `team-${i}`;
+          const name = user.display_name || 'Unknown';
+          const role = user.career_goal || 'Developer';
+          const score = user.complementary_score || user.match || 0;
+          const skills = (user.skills || []).map((s: any) => typeof s === 'string' ? s : s.name);
+          const why = user.reasoning || user.why || 'Complementary skill set detected.';
+          const isInvited = invitedUsers.has(userId);
+
+          return (
+          <div key={userId} className="bg-panel border border-panel rounded-lg p-6">
             <div className="flex justify-between items-start mb-4">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded bg-base border border-panel flex items-center justify-center text-textSub text-lg font-bold">
-                  {user.name.charAt(0)}
+                  {name.charAt(0)}
                 </div>
                 <div>
-                  <h4 className="text-lg text-textMain">{user.name}</h4>
-                  <div className="text-sm text-textSub">{user.role}</div>
+                  <h4 className="text-lg text-textMain">{name}</h4>
+                  <div className="text-sm text-textSub">{role}</div>
                 </div>
               </div>
-              <div className={`px-2 py-1 rounded text-xs font-bold ${user.match > 90 ? 'bg-success/10 text-success border border-success/20' : 'bg-base text-textSub border border-panel'}`}>
-                {user.match}% COMPLEMENTARY
+              <div className={`px-2 py-1 rounded text-xs font-bold ${score > 90 ? 'bg-success/10 text-success border border-success/20' : 'bg-base text-textSub border border-panel'}`}>
+                {score}% COMPLEMENTARY
               </div>
             </div>
             
             <div className="bg-base rounded p-3 mb-4 border border-panel">
               <div className="text-xs text-textSub mb-1 flex items-center gap-1"><Zap size={12}/> AI Reasoning</div>
-              <div className="text-sm text-textMain">{user.why}</div>
+              <div className="text-sm text-textMain">{why}</div>
             </div>
 
             <div className="flex flex-wrap gap-2 mb-6">
-              {user.skills.map(s => <span key={s} className="px-2 py-1 bg-panel border border-secondary/20 text-secondary rounded text-xs">{s}</span>)}
+              {skills.map((s: string) => <span key={s} className="px-2 py-1 bg-panel border border-secondary/20 text-secondary rounded text-xs">{s}</span>)}
             </div>
 
             <div className="flex gap-3">
-              <button className="flex-1 py-2 bg-primary hover:bg-primary/90 text-white text-sm rounded transition-colors">Invite to Team</button>
-              <button className="px-4 py-2 bg-base border border-panel hover:border-textSub text-textMain text-sm rounded transition-colors">View Profile</button>
+              <button
+                onClick={() => handleInvite(userId, name)}
+                disabled={isInvited}
+                className={`flex-1 py-2 text-sm rounded transition-colors ${isInvited ? 'bg-success/20 text-success border border-success/30 cursor-default' : 'bg-primary hover:bg-primary/90 text-white'}`}
+              >{isInvited ? '✓ Invited' : 'Invite to Team'}</button>
+              <button
+                onClick={() => showToast(`Viewing ${name}'s full profile`)}
+                className="px-4 py-2 bg-base border border-panel hover:border-textSub text-textMain text-sm rounded transition-colors"
+              >View Profile</button>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
     </motion.div>
-  );
+    );
+  };
 
   const renderPrivacyCenter = () => (
     <motion.div
@@ -582,10 +761,16 @@ export default function DishaPrototype() {
           </p>
         </div>
         <div className="flex gap-4">
-          <button className="px-6 py-2 border border-panel hover:border-textSub rounded bg-panel text-sm font-medium transition-colors">
-            Save
+          <button
+            onClick={(e) => { e.stopPropagation(); if (heroOpp) handleSaveOpp(heroOpp); }}
+            className={`px-6 py-2 border rounded text-sm font-medium transition-colors ${heroOpp && savedOppIds.has(heroOpp.id) ? 'border-success/30 bg-success/10 text-success' : 'border-panel hover:border-textSub bg-panel'}`}
+          >
+            {heroOpp && savedOppIds.has(heroOpp.id) ? '✓ Saved' : 'Save'}
           </button>
-          <button className="px-6 py-2 bg-primary hover:bg-primary/90 text-white rounded text-sm font-medium flex items-center gap-2 shadow-[0_0_20px_rgba(193,59,42,0.3)] transition-all">
+          <button
+            onClick={(e) => { e.stopPropagation(); if (heroOpp) handleAddToPlanner(heroOpp); }}
+            className="px-6 py-2 bg-primary hover:bg-primary/90 text-white rounded text-sm font-medium flex items-center gap-2 shadow-[0_0_20px_rgba(193,59,42,0.3)] transition-all"
+          >
             Add to Planner
           </button>
         </div>
@@ -693,9 +878,10 @@ export default function DishaPrototype() {
             <h3 className="text-xs uppercase tracking-widest text-textSub mb-4">Opportunity Value</h3>
             <div className="space-y-4">
               {[
-                { label: "Skill Growth", score: 92 },
-                { label: "Career Relevance", score: 95 },
-                { label: "Accessibility", score: 88 },
+                { label: "Skill Match", score: Math.round(heroOpp?.matchBreakdown?.skill_match ?? 85) },
+                { label: "Career Relevance", score: Math.round(heroOpp?.matchBreakdown?.career_match ?? 70) },
+                { label: "Accessibility", score: Math.round(heroOpp?.matchBreakdown?.accessibility_match ?? 80) },
+                { label: "Budget Fit", score: Math.round(heroOpp?.matchBreakdown?.budget_match ?? 90) },
               ].map(metric => (
                 <div key={metric.label}>
                   <div className="flex justify-between text-xs mb-1">
@@ -718,7 +904,10 @@ export default function DishaPrototype() {
             >
               <Users size={16} /> Find Compatible Teammates
             </button>
-            <button className="w-full py-3 bg-base border border-textSub/20 hover:border-textSub/50 text-sm text-textMain rounded flex items-center justify-center gap-2 transition-colors">
+            <button
+              onClick={openOfficialSource}
+              className="w-full py-3 bg-base border border-textSub/20 hover:border-textSub/50 text-sm text-textMain rounded flex items-center justify-center gap-2 transition-colors"
+            >
               <FileText size={16} /> Open Official Source
             </button>
           </div>
@@ -727,7 +916,10 @@ export default function DishaPrototype() {
     </motion.div>
   );
 
-  const renderMyOpportunities = () => (
+  const renderMyOpportunities = () => {
+    const displayOpps = myOppsTab === 'saved' ? (savedOpps.length > 0 ? savedOpps : opportunities.slice(0, 4)) : [];
+
+    return (
     <motion.div
       key="my-opps"
       initial={{ opacity: 0, y: 10 }}
@@ -736,16 +928,16 @@ export default function DishaPrototype() {
       className="space-y-8"
     >
       <div className="flex gap-4 mb-6 border-b border-panel pb-4">
-        <button className="text-primary font-medium border-b-2 border-primary pb-4 -mb-4">Saved (4)</button>
-        <button className="text-textSub hover:text-textMain pb-4 -mb-4 transition-colors">Applied (2)</button>
-        <button className="text-textSub hover:text-textMain pb-4 -mb-4 transition-colors">Completed (1)</button>
+        <button onClick={() => setMyOppsTab('saved')} className={`pb-4 -mb-4 transition-colors ${myOppsTab === 'saved' ? 'text-primary font-medium border-b-2 border-primary' : 'text-textSub hover:text-textMain'}`}>Saved ({savedOpps.length || opportunities.slice(0,4).length})</button>
+        <button onClick={() => setMyOppsTab('applied')} className={`pb-4 -mb-4 transition-colors ${myOppsTab === 'applied' ? 'text-primary font-medium border-b-2 border-primary' : 'text-textSub hover:text-textMain'}`}>Applied (0)</button>
+        <button onClick={() => setMyOppsTab('completed')} className={`pb-4 -mb-4 transition-colors ${myOppsTab === 'completed' ? 'text-primary font-medium border-b-2 border-primary' : 'text-textSub hover:text-textMain'}`}>Completed (0)</button>
       </div>
       <div className="grid grid-cols-2 gap-6">
-        {opportunities.slice(0, 4).map(opp => (
+        {displayOpps.map(opp => (
           <div key={opp.id + "-saved"} className="bg-panel border border-panel rounded-lg p-6 relative">
              <div className="flex justify-between items-start mb-2">
                <h3 className="text-lg font-medium text-textMain">{opp.title}</h3>
-               <button className="text-textSub hover:text-risk transition-colors"><Trash2 size={16}/></button>
+               <button onClick={() => handleSaveOpp(opp)} className="text-textSub hover:text-risk transition-colors"><Trash2 size={16}/></button>
              </div>
              <p className="text-sm text-textSub mb-4">{opp.organizer}</p>
              <div className="flex items-center gap-4 text-sm text-textSub">
@@ -757,12 +949,15 @@ export default function DishaPrototype() {
              </div>
           </div>
         ))}
-        {opportunities.length === 0 && !isLoadingOpps && (
-          <div className="col-span-2 text-center text-textSub py-8">No saved opportunities yet. Explore to find matches!</div>
+        {displayOpps.length === 0 && (
+          <div className="col-span-2 text-center text-textSub py-8">
+            {myOppsTab === 'saved' ? 'No saved opportunities yet. Explore to find matches!' : `No ${myOppsTab} opportunities yet.`}
+          </div>
         )}
       </div>
     </motion.div>
-  );
+    );
+  };
 
   const renderLearningJourney = () => (
     <motion.div

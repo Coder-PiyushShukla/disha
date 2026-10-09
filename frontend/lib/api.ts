@@ -344,7 +344,10 @@ export const api = {
   // ── Teams ──────────────────────────────────────────────────────────────────
   teams: {
     findMatches: (oppId: string) =>
-      apiFetch<{ candidates: unknown[]; total: number }>(`/teams/match/${oppId}`),
+      apiFetch<{ candidates: unknown[]; total: number }>('/teams/match', {
+        method: 'POST',
+        body: JSON.stringify({ opportunity_id: oppId }),
+      }),
 
     checkConflicts: (body: { events: unknown[] }) =>
       apiFetch<{ conflicts: unknown[]; conflict_count: number }>('/planner/check-conflicts', {
