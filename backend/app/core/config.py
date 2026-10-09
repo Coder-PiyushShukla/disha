@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
 
     # --- CORS ---
-    cors_origins: str = "http://localhost:3000"
+    cors_origins: str = "http://localhost:3000,http://localhost:3001"
 
     # --- Rate Limiting ---
     rate_limit_per_minute: int = 60

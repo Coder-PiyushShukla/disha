@@ -11,7 +11,7 @@ from app.api.dependencies import get_demo_user
 from app.schemas.common import ApiResponse
 from app.schemas.recommendation import RecommendationRequest
 from app.services.recommendation_service import generate_recommendations
-from app.services.seed_data import SEED_EVIDENCE, SEED_OPPORTUNITIES, SEED_SOURCES
+from app.api.routes.opportunities import _get_opps, _get_evidence, _get_sources
 from app.core.logging import get_logger, generate_request_id
 
 logger = get_logger("api.recommendations")
@@ -31,7 +31,10 @@ async def create_recommendations(
     rid = generate_request_id()
 
     # Get opportunities (from DB or seed data)
-    opps = list(SEED_OPPORTUNITIES)
+    opps = list(_get_opps())
+
+    # Filter out synthetic test fixtures (deduplication/date test fixtures)
+    opps = [o for o in opps if not (o.get("metadata") or {}).get("is_synthetic")]
 
     # Filter expired unless requested
     if not request.include_expired:
@@ -45,18 +48,14 @@ async def create_recommendations(
 
     # Build source and evidence maps
     sources_map = {}
-    for src in SEED_SOURCES:
-        opp_id = src.get("opportunity_id")
-        if opp_id not in sources_map:
-            sources_map[opp_id] = []
-        sources_map[opp_id].append(src)
+    for opp in opps:
+        opp_id = opp.get("id")
+        sources_map[opp_id] = _get_sources(opp_id)
 
     evidence_map = {}
-    for ev in SEED_EVIDENCE:
-        opp_id = ev.get("opportunity_id")
-        if opp_id not in evidence_map:
-            evidence_map[opp_id] = []
-        evidence_map[opp_id].append(ev)
+    for opp in opps:
+        opp_id = opp.get("id")
+        evidence_map[opp_id] = _get_evidence(opp_id)
 
     # Run the full recommendation pipeline
     result = generate_recommendations(
@@ -83,21 +82,20 @@ async def get_recommendations(
     """Get previously generated recommendations (re-generates for demo)."""
     rid = generate_request_id()
 
-    opps = [o for o in SEED_OPPORTUNITIES if o.get("status") != "expired"]
+    opps = list(_get_opps())
+    # Filter out synthetic test fixtures
+    opps = [o for o in opps if not (o.get("metadata") or {}).get("is_synthetic")]
+    opps = [o for o in opps if o.get("status") != "expired"]
 
     sources_map = {}
-    for src in SEED_SOURCES:
-        opp_id = src.get("opportunity_id")
-        if opp_id not in sources_map:
-            sources_map[opp_id] = []
-        sources_map[opp_id].append(src)
+    for opp in opps:
+        opp_id = opp.get("id")
+        sources_map[opp_id] = _get_sources(opp_id)
 
     evidence_map = {}
-    for ev in SEED_EVIDENCE:
-        opp_id = ev.get("opportunity_id")
-        if opp_id not in evidence_map:
-            evidence_map[opp_id] = []
-        evidence_map[opp_id].append(ev)
+    for opp in opps:
+        opp_id = opp.get("id")
+        evidence_map[opp_id] = _get_evidence(opp_id)
 
     result = generate_recommendations(
         student_profile=user,

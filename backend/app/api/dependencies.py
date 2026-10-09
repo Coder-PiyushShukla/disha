@@ -65,8 +65,10 @@ async def get_demo_user(request: Request) -> dict[str, Any]:
             logger.warning("token_decode_failed_using_demo", error=str(exc))
 
     # Demo mode fallback
-    return _get_demo_profile()
-
+    demo_id = "demo-user-001"
+    if demo_id not in _user_profiles:
+        _user_profiles[demo_id] = _get_demo_profile()
+    return _user_profiles[demo_id]
 
 async def get_user_id_or_demo(request: Request) -> str:
     """

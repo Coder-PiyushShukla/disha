@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, ResponsiveContainer } from "recharts";
 import {
@@ -29,77 +29,89 @@ import {
   Plus,
   Clock,
   MapPin,
-  Zap
+  Zap,
+  Loader2,
+  RefreshCw
 } from "lucide-react";
+import { api } from "../lib/api";
 
-const opportunityData = {
-  id: "opp-01",
-  title: "AI for Sustainable Cities Hackathon",
-  organizer: "Global Climate Tech Initiative",
-  matchScore: 94,
-  trustScore: 92,
-  eligibility: "Eligible",
-  cost: "Free",
-  format: "Online / Remote",
-  deadline: "12 Nov 2026",
-  sustainability: "SDG 11",
-  teamSize: "3-5 Members",
-  lastVerified: "18 mins ago",
-  sources: 3,
-  whyThis: [
-    "Matches Python & ML skills",
-    "Aligns with AI/ML Engineer goal",
-    "Free registration",
-    "Weekend event fits availability",
-    "Remote participation",
-    "High sustainability impact"
-  ],
-  whyNot: [
-    "Team of 3-5 required (You are solo)",
-    "Basic deployment knowledge recommended"
-  ],
-  skillGaps: ["Deployment", "Docker"],
-};
+// ─── Types matching backend response ─────────────────────────────────────────
 
-const exploreData = [
-  opportunityData,
-  {
-    id: "opp-02",
-    title: "Open Source Contributor Summit",
-    organizer: "OSF Foundation",
-    matchScore: 88,
-    trustScore: 98,
-    eligibility: "Eligible",
-    cost: "Free",
-    format: "Hybrid",
-    deadline: "20 Nov 2026",
-    sustainability: "Education",
-    teamSize: "Individual",
-    lastVerified: "2 hours ago",
-    sources: 4,
-    whyThis: ["Excellent for web dev skills", "High networking value"],
-    whyNot: ["Requires travel if attending in person"],
-    skillGaps: [],
-  },
-  {
-    id: "opp-03",
-    title: "FinTech App Challenge",
-    organizer: "National Bank",
-    matchScore: 72,
-    trustScore: 65,
-    eligibility: "Unknown",
-    cost: "₹500",
-    format: "In-Person",
-    deadline: "5 Dec 2026",
-    sustainability: "None",
-    teamSize: "2-4 Members",
-    lastVerified: "5 days ago",
-    sources: 1,
-    whyThis: ["Good prize pool"],
-    whyNot: ["Eligibility not stated clearly", "Low trust score", "Not remote"],
-    skillGaps: ["Financial APIs"],
+interface OppUI {
+  id: string;
+  title: string;
+  organizer: string;
+  matchScore: number;
+  trustScore: number;
+  eligibility: string;
+  cost: string;
+  format: string;
+  deadline: string;
+  sustainability: string;
+  teamSize: string;
+  lastVerified: string;
+  sources: number;
+  whyThis: string[];
+  whyNot: string[];
+  skillGaps: string[];
+  matchBreakdown?: Record<string, number>;
+}
+
+// Map backend recommendation → UI shape
+function mapRec(rec: any): OppUI {
+  const opp = rec.opportunity || rec;
+  const gap = rec.skill_gap || {};
+  return {
+    id: opp.id || "unknown",
+    title: opp.title || "Untitled",
+    organizer: opp.organizer || "Unknown Organizer",
+    matchScore: Math.round(rec.overall_score ?? opp.matchScore ?? 0),
+    trustScore: Math.round(rec.trust_score ?? opp.trustScore ?? 0),
+    eligibility: formatEligibility(rec.eligibility_status),
+    cost: opp.cost || "Free",
+    format: opp.format || opp.mode || "Online",
+    deadline: opp.application_deadline || opp.deadline || "TBA",
+    sustainability: (opp.sustainability_tags || []).join(", ") || "None",
+    teamSize: formatTeamSize(opp.team_size_min, opp.team_size_max),
+    lastVerified: opp.last_verified_at ? formatRelTime(opp.last_verified_at) : "Recently",
+    sources: opp.sources_count || 1,
+    whyThis: rec.why_this || [],
+    whyNot: rec.why_not || [],
+    skillGaps: gap.missing_skills || [],
+    matchBreakdown: rec.match_breakdown || {},
+  };
+}
+
+function formatEligibility(status?: string): string {
+  if (!status) return "Unknown";
+  const map: Record<string, string> = {
+    eligible: "Eligible",
+    ineligible: "Not Eligible",
+    unknown: "Unknown",
+    needs_review: "Needs Review",
+  };
+  return map[status] || "Unknown";
+}
+
+function formatTeamSize(min?: number | null, max?: number | null): string {
+  if (!min && !max) return "Individual / Team";
+  if (min && max) return `${min}-${max} Members`;
+  if (min) return `Min ${min} Members`;
+  return `Max ${max} Members`;
+}
+
+function formatRelTime(isoStr: string): string {
+  try {
+    const diff = Date.now() - new Date(isoStr).getTime();
+    const mins = Math.floor(diff / 60000);
+    if (mins < 60) return `${mins} mins ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs} hours ago`;
+    return `${Math.floor(hrs / 24)} days ago`;
+  } catch {
+    return "Recently";
   }
-];
+}
 
 export default function DishaPrototype() {
   const [activeTab, setActiveTab] = useState("Landing");
@@ -108,16 +120,135 @@ export default function DishaPrototype() {
   const [drawerOpen, setDrawerOpen] = useState<"none" | "trust" | "roadmap" | "evidence">("none");
   const [authMode, setAuthMode] = useState("login");
   const [isEditingProfile, setIsEditingProfile] = useState(false);
-  
+
+  // ── Auth state ──────────────────────────────────────────────────────────
   const [userName, setUserName] = useState("Piyush Shukla");
   const [userInitials, setUserInitials] = useState("PS");
-  
+
+  // ── Onboarding preferences ─────────────────────────────────────────────
   const [selectedSkills, setSelectedSkills] = useState<string[]>(['Python', 'Java', 'Machine Learning']);
   const [prefFormat, setPrefFormat] = useState<string[]>(['Remote']);
   const [prefType, setPrefType] = useState<string[]>(['Hackathons']);
   const [prefAvailability, setPrefAvailability] = useState<string>('Weekends');
   const [prefFree, setPrefFree] = useState<boolean>(true);
   const [prefSustainable, setPrefSustainable] = useState<boolean>(true);
+
+  // ── Live data from backend ─────────────────────────────────────────────
+  const [opportunities, setOpportunities] = useState<OppUI[]>([]);
+  const [selectedOpp, setSelectedOpp] = useState<OppUI | null>(null);
+  const [isLoadingOpps, setIsLoadingOpps] = useState(false);
+  const [oppsError, setOppsError] = useState<string | null>(null);
+
+  // Trust breakdown for selected opportunity
+  const [trustBreakdown, setTrustBreakdown] = useState<Record<string, number>>({});
+  const [evidence, setEvidence] = useState<any[]>([]);
+
+  // Roadmap steps for selected opportunity
+  const [roadmapSteps, setRoadmapSteps] = useState<any[]>([]);
+  const [isLoadingRoadmap, setIsLoadingRoadmap] = useState(false);
+
+  // Dashboard stats (derived from opportunities)
+  const [dashStats, setDashStats] = useState({
+    openCount: 0, strongMatches: 0, beginnerFriendly: 0, sustainability: 0
+  });
+
+  // ── Fetch recommendations from backend ────────────────────────────────
+  const fetchRecommendations = useCallback(async () => {
+    setIsLoadingOpps(true);
+    setOppsError(null);
+    try {
+      const res = await api.recommendations.generate({ limit: 20 });
+      if (res.success && res.data) {
+        const items = (res.data as any).items || [];
+        const mapped = items.map(mapRec);
+        setOpportunities(mapped);
+        // Set first as selected for detail view
+        if (mapped.length > 0 && !selectedOpp) setSelectedOpp(mapped[0]);
+        // Compute dashboard stats
+        setDashStats({
+          openCount: mapped.length,
+          strongMatches: mapped.filter((o: OppUI) => o.matchScore >= 80).length,
+          beginnerFriendly: mapped.filter((o: OppUI) => o.skillGaps.length === 0).length,
+          sustainability: mapped.filter((o: OppUI) => o.sustainability !== "None").length,
+        });
+      } else {
+        setOppsError(res.error?.message || "Failed to load opportunities");
+      }
+    } catch (e: any) {
+      setOppsError("Cannot reach backend at localhost:8000. Make sure it is running.");
+    } finally {
+      setIsLoadingOpps(false);
+    }
+  }, []);
+
+  // ── Fetch trust breakdown for an opportunity ───────────────────────────
+  const fetchTrust = useCallback(async (oppId: string) => {
+    try {
+      const res = await api.opportunities.trust(oppId);
+      if (res.success && res.data) {
+        const d = res.data as any;
+        setTrustBreakdown(d.breakdown || {});
+        setEvidence(d.evidence || []);
+      }
+    } catch {/* silent */ }
+  }, []);
+
+  // ── Fetch roadmap for selected opportunity ─────────────────────────────
+  const fetchRoadmap = useCallback(async (oppId: string) => {
+    setIsLoadingRoadmap(true);
+    try {
+      const res = await api.roadmap.generate(oppId);
+      if (res.success && res.data) {
+        const d = res.data as any;
+        setRoadmapSteps(d.steps || []);
+      }
+    } catch {/* silent */ } finally {
+      setIsLoadingRoadmap(false);
+    }
+  }, []);
+
+  // ── Save Profile to Backend ────────────────────────────────────────────
+  const handleSaveProfile = useCallback(async () => {
+    try {
+      await api.profile.update({
+        display_name: userName,
+        skills: selectedSkills.map(s => ({ name: s, level: 'intermediate', category: 'general' })),
+        preferred_format: prefFormat[0] || 'remote',
+        budget: prefFree ? 'free' : 'any',
+        availability: prefAvailability,
+        sustainability_interest: prefSustainable,
+        interests: prefType
+      });
+      // Refresh recommendations based on the new profile
+      await fetchRecommendations();
+    } catch (e) {
+      console.error("Failed to save profile", e);
+    }
+  }, [userName, selectedSkills, prefFormat, prefFree, prefAvailability, prefSustainable, prefType, fetchRecommendations]);
+
+  // ── Fetch on mount when entering Dashboard/Explore ────────────────────
+  useEffect(() => {
+    if (["Dashboard", "Explore", "My Opportunities"].includes(activeTab) && opportunities.length === 0) {
+      fetchRecommendations();
+    }
+  }, [activeTab, fetchRecommendations]);
+
+  // ── Open detail view ──────────────────────────────────────────────────
+  const openDetail = (opp: OppUI) => {
+    setSelectedOpp(opp);
+    setSelectedView("Detail");
+    fetchTrust(opp.id);
+  };
+
+  // ── Open roadmap drawer ────────────────────────────────────────────────
+  const openRoadmap = () => {
+    setDrawerOpen("roadmap");
+    if (selectedOpp) fetchRoadmap(selectedOpp.id);
+  };
+
+  // Convenience: the "hero" opportunity shown on dashboard
+  const heroOpp = selectedOpp || opportunities[0] || null;
+
 
   const navItems = [
     { name: "Dashboard", icon: LayoutDashboard },
@@ -139,16 +270,21 @@ export default function DishaPrototype() {
       exit={{ opacity: 0, y: -10 }}
       className="space-y-10"
     >
+      {/* Live stats from backend */}
       <div className="grid grid-cols-5 gap-4">
         {[
-          { label: "Profile Match", value: "94%", color: "text-success", border: "border-success/30" },
-          { label: "Open Opportunities", value: "18", color: "text-textMain", border: "border-panel" },
-          { label: "Strong Matches", value: "7", color: "text-secondary", border: "border-secondary/30" },
-          { label: "Beginner Friendly", value: "4", color: "text-textMain", border: "border-panel" },
-          { label: "Sustainability", value: "6", color: "text-success", border: "border-panel" },
+          { label: "Profile Match", value: heroOpp ? `${heroOpp.matchScore}%` : "–", color: "text-success", border: "border-success/30" },
+          { label: "Open Opportunities", value: String(dashStats.openCount || "–"), color: "text-textMain", border: "border-panel" },
+          { label: "Strong Matches", value: String(dashStats.strongMatches || "–"), color: "text-secondary", border: "border-secondary/30" },
+          { label: "Beginner Friendly", value: String(dashStats.beginnerFriendly || "–"), color: "text-textMain", border: "border-panel" },
+          { label: "Sustainability", value: String(dashStats.sustainability || "–"), color: "text-success", border: "border-panel" },
         ].map((stat, i) => (
           <div key={i} className={`bg-panel border ${stat.border} rounded-lg p-5 flex flex-col justify-center`}>
-            <span className={`text-3xl font-light ${stat.color}`}>{stat.value}</span>
+            {isLoadingOpps ? (
+              <Loader2 size={24} className="animate-spin text-textSub" />
+            ) : (
+              <span className={`text-3xl font-light ${stat.color}`}>{stat.value}</span>
+            )}
             <span className="text-xs text-textSub uppercase tracking-wider mt-2">{stat.label}</span>
           </div>
         ))}
@@ -157,34 +293,45 @@ export default function DishaPrototype() {
       <div>
         <h2 className="text-sm uppercase tracking-widest text-textSub mb-6 flex items-center gap-2">
           <Target size={16} className="text-primary" /> Top Opportunities For You
+          <button onClick={fetchRecommendations} className="ml-auto flex items-center gap-1 text-xs text-textSub hover:text-primary transition-colors">
+            <RefreshCw size={12} /> Refresh
+          </button>
         </h2>
-        <div className="grid grid-cols-2 gap-6">
-          <div 
-            onClick={() => setSelectedView("Detail")}
-            className="bg-panel border border-secondary/20 rounded-lg p-6 hover:border-secondary/60 transition-colors cursor-pointer group relative overflow-hidden"
-          >
-            <div className="absolute top-0 right-0 bg-secondary/10 border-b border-l border-secondary/20 px-3 py-1 rounded-bl-lg text-secondary text-xs font-semibold flex items-center gap-1">
-              <CheckCircle2 size={12} /> {opportunityData.matchScore}% MATCH
-            </div>
-            <h3 className="text-xl font-medium text-textMain mt-2">{opportunityData.title}</h3>
-            <p className="text-sm text-textSub mt-1">{opportunityData.organizer}</p>
-            
-            <div className="flex flex-wrap gap-2 mt-6">
-              <span className="px-2 py-1 bg-success/10 text-success border border-success/20 rounded text-xs">Eligible</span>
-              <span className="px-2 py-1 bg-base border border-panel rounded text-xs text-textSub">Free</span>
-              <span className="px-2 py-1 bg-base border border-panel rounded text-xs text-textSub">Remote</span>
-              <span className="px-2 py-1 bg-base border border-panel rounded text-xs text-textSub">SDG 11</span>
-            </div>
-
-            <div className="mt-8 pt-6 border-t border-base flex justify-between items-center">
-              <div className="flex items-center gap-2 text-sm text-secondary">
-                <ShieldCheck size={16} /> Trust Score: {opportunityData.trustScore}/100
-              </div>
-              <span className="text-primary text-sm font-medium flex items-center gap-1 group-hover:translate-x-1 transition-transform">
-                Analyze <ArrowRight size={16} />
-              </span>
-            </div>
+        {isLoadingOpps && (
+          <div className="flex items-center gap-3 text-textSub py-8">
+            <Loader2 className="animate-spin" size={20} /> Loading live recommendations from backend…
           </div>
+        )}
+        {oppsError && (
+          <div className="bg-risk/10 border border-risk/30 rounded-lg p-4 text-risk text-sm">{oppsError}</div>
+        )}
+        <div className="grid grid-cols-2 gap-6">
+          {heroOpp && (
+            <div
+              onClick={() => openDetail(heroOpp)}
+              className="bg-panel border border-secondary/20 rounded-lg p-6 hover:border-secondary/60 transition-colors cursor-pointer group relative overflow-hidden"
+            >
+              <div className="absolute top-0 right-0 bg-secondary/10 border-b border-l border-secondary/20 px-3 py-1 rounded-bl-lg text-secondary text-xs font-semibold flex items-center gap-1">
+                <CheckCircle2 size={12} /> {heroOpp.matchScore}% MATCH
+              </div>
+              <h3 className="text-xl font-medium text-textMain mt-2">{heroOpp.title}</h3>
+              <p className="text-sm text-textSub mt-1">{heroOpp.organizer}</p>
+              <div className="flex flex-wrap gap-2 mt-6">
+                <span className={`px-2 py-1 border rounded text-xs ${heroOpp.eligibility === 'Eligible' ? 'bg-success/10 text-success border-success/20' : 'bg-pending/10 text-pending border-pending/20'}`}>{heroOpp.eligibility}</span>
+                <span className="px-2 py-1 bg-base border border-panel rounded text-xs text-textSub">{heroOpp.cost}</span>
+                <span className="px-2 py-1 bg-base border border-panel rounded text-xs text-textSub">{heroOpp.format}</span>
+                {heroOpp.sustainability !== 'None' && <span className="px-2 py-1 bg-base border border-panel rounded text-xs text-textSub">{heroOpp.sustainability}</span>}
+              </div>
+              <div className="mt-8 pt-6 border-t border-base flex justify-between items-center">
+                <div className="flex items-center gap-2 text-sm text-secondary">
+                  <ShieldCheck size={16} /> Trust Score: {heroOpp.trustScore}/100
+                </div>
+                <span className="text-primary text-sm font-medium flex items-center gap-1 group-hover:translate-x-1 transition-transform">
+                  Analyze <ArrowRight size={16} />
+                </span>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </motion.div>
@@ -220,11 +367,19 @@ export default function DishaPrototype() {
         ))}
       </div>
 
+      {isLoadingOpps && (
+        <div className="flex items-center gap-3 text-textSub py-8">
+          <Loader2 className="animate-spin" size={20} /> Fetching live opportunities from backend…
+        </div>
+      )}
+      {oppsError && (
+        <div className="bg-risk/10 border border-risk/30 rounded-lg p-4 text-risk text-sm mb-4">{oppsError}</div>
+      )}
       <div className="grid grid-cols-2 gap-6">
-        {exploreData.map(opp => (
-          <div 
+        {opportunities.map(opp => (
+          <div
             key={opp.id}
-            onClick={() => setSelectedView("Detail")}
+            onClick={() => openDetail(opp)}
             className="bg-panel border border-panel hover:border-secondary/40 rounded-lg p-6 cursor-pointer group relative overflow-hidden flex flex-col justify-between"
           >
             <div>
@@ -235,7 +390,6 @@ export default function DishaPrototype() {
                 </div>
               </div>
               <p className="text-sm text-textSub">{opp.organizer}</p>
-              
               <div className="flex flex-wrap gap-2 mt-4">
                 <span className={`px-2 py-1 border rounded text-xs ${opp.eligibility === 'Eligible' ? 'bg-success/10 text-success border-success/20' : 'bg-pending/10 text-pending border-pending/20'}`}>
                   {opp.eligibility}
@@ -244,7 +398,6 @@ export default function DishaPrototype() {
                 <span className="px-2 py-1 bg-base border border-panel rounded text-xs text-textSub">{opp.format}</span>
               </div>
             </div>
-
             <div className="mt-6 pt-4 border-t border-base flex justify-between items-center">
               <div className={`flex items-center gap-2 text-sm ${opp.trustScore > 80 ? 'text-secondary' : 'text-pending'}`}>
                 {opp.trustScore > 80 ? <ShieldCheck size={16} /> : <AlertTriangle size={16} />}
@@ -419,9 +572,9 @@ export default function DishaPrototype() {
 
       <div className="flex justify-between items-start">
         <div>
-          <h2 className="text-4xl font-light tracking-tight text-textMain">{opportunityData.title}</h2>
+          <h2 className="text-4xl font-light tracking-tight text-textMain">{heroOpp?.title ?? "Opportunity"}</h2>
           <p className="text-lg text-textSub mt-2 flex items-center gap-2">
-            {opportunityData.organizer} 
+            {heroOpp?.organizer ?? ""}
             <span className="w-1 h-1 rounded-full bg-panel"></span>
             <span className="text-sm text-secondary flex items-center gap-1 border border-secondary/20 bg-secondary/5 px-2 py-0.5 rounded">
               <CheckCircle2 size={12} /> Verified
@@ -445,7 +598,7 @@ export default function DishaPrototype() {
         >
           <span className="text-xs text-textSub uppercase tracking-wider block mb-2">Trust Score</span>
           <div className="text-3xl font-light text-secondary flex items-baseline gap-1">
-            92<span className="text-sm text-textSub">/100</span>
+            {heroOpp?.trustScore ?? "–"}<span className="text-sm text-textSub">/100</span>
           </div>
           <p className="text-xs text-textSub mt-2 flex items-center gap-1">
             <ExternalLink size={12} /> Click to view evidence
@@ -460,19 +613,19 @@ export default function DishaPrototype() {
         <div className="col-span-2 bg-panel border border-panel rounded-lg p-5 flex flex-wrap gap-x-8 gap-y-4 items-center">
           <div>
             <span className="text-xs text-textSub uppercase block mb-1">Deadline</span>
-            <span className="text-sm text-textMain">{opportunityData.deadline}</span>
+            <span className="text-sm text-textMain">{heroOpp?.deadline ?? "TBA"}</span>
           </div>
           <div>
             <span className="text-xs text-textSub uppercase block mb-1">Cost</span>
-            <span className="text-sm text-textMain">{opportunityData.cost}</span>
+            <span className="text-sm text-textMain">{heroOpp?.cost ?? "–"}</span>
           </div>
           <div>
             <span className="text-xs text-textSub uppercase block mb-1">Format</span>
-            <span className="text-sm text-textMain">{opportunityData.format}</span>
+            <span className="text-sm text-textMain">{heroOpp?.format ?? "–"}</span>
           </div>
           <div>
             <span className="text-xs text-textSub uppercase block mb-1">Team Size</span>
-            <span className="text-sm text-pending">{opportunityData.teamSize}</span>
+            <span className="text-sm text-pending">{heroOpp?.teamSize ?? "–"}</span>
           </div>
         </div>
       </div>
@@ -488,12 +641,13 @@ export default function DishaPrototype() {
                   <CheckCircle2 size={16} /> WHY THIS?
                 </h4>
                 <ul className="space-y-3">
-                  {opportunityData.whyThis.map((reason, i) => (
+                  {(heroOpp?.whyThis || []).map((reason, i) => (
                     <li key={i} className="text-sm text-textMain flex items-start gap-2">
                       <div className="w-1.5 h-1.5 rounded-full bg-success/50 mt-1.5 shrink-0"></div>
                       {reason}
                     </li>
                   ))}
+                  {(!heroOpp?.whyThis || heroOpp.whyThis.length === 0) && <li className="text-sm text-textSub">Loading analysis…</li>}
                 </ul>
               </div>
               <div>
@@ -501,25 +655,29 @@ export default function DishaPrototype() {
                   <AlertTriangle size={16} /> WHY NOT?
                 </h4>
                 <ul className="space-y-3">
-                  {opportunityData.whyNot.map((reason, i) => (
+                  {(heroOpp?.whyNot || []).map((reason, i) => (
                     <li key={i} className="text-sm text-textMain flex items-start gap-2">
                       <div className="w-1.5 h-1.5 rounded-full bg-pending/50 mt-1.5 shrink-0"></div>
                       {reason}
                     </li>
                   ))}
+                  {(!heroOpp?.whyNot || heroOpp.whyNot.length === 0) && <li className="text-sm text-textSub italic">No blockers identified.</li>}
                 </ul>
                 
                 <div className="mt-8">
                   <h4 className="text-risk text-sm font-medium mb-3 flex items-center gap-2">
                     <XCircle size={16} /> SKILL GAP IDENTIFIED
                   </h4>
-                  <div className="flex gap-2">
-                    {opportunityData.skillGaps.map(gap => (
-                      <span key={gap} className="px-2 py-1 bg-risk/10 border border-risk/20 text-risk text-xs rounded">{gap}</span>
-                    ))}
+                  <div className="flex gap-2 flex-wrap">
+                    {(heroOpp?.skillGaps || []).length > 0
+                      ? heroOpp!.skillGaps.map(gap => (
+                          <span key={gap} className="px-2 py-1 bg-risk/10 border border-risk/20 text-risk text-xs rounded">{gap}</span>
+                        ))
+                      : <span className="text-xs text-success">No skill gaps — you are ready!</span>
+                    }
                   </div>
-                  <button 
-                    onClick={() => setDrawerOpen("roadmap")}
+                  <button
+                    onClick={openRoadmap}
                     className="mt-4 text-xs text-primary border border-primary/30 px-3 py-1.5 rounded hover:bg-primary/10 transition-colors"
                   >
                     Generate Readiness Roadmap
@@ -583,7 +741,7 @@ export default function DishaPrototype() {
         <button className="text-textSub hover:text-textMain pb-4 -mb-4 transition-colors">Completed (1)</button>
       </div>
       <div className="grid grid-cols-2 gap-6">
-        {exploreData.map(opp => (
+        {opportunities.slice(0, 4).map(opp => (
           <div key={opp.id + "-saved"} className="bg-panel border border-panel rounded-lg p-6 relative">
              <div className="flex justify-between items-start mb-2">
                <h3 className="text-lg font-medium text-textMain">{opp.title}</h3>
@@ -592,13 +750,16 @@ export default function DishaPrototype() {
              <p className="text-sm text-textSub mb-4">{opp.organizer}</p>
              <div className="flex items-center gap-4 text-sm text-textSub">
                <span className="flex items-center gap-1"><Clock size={14}/> Deadline: {opp.deadline}</span>
-               <span className="flex items-center gap-1 text-primary"><Zap size={14}/> 1 pending task</span>
+               <span className="flex items-center gap-1 text-primary"><Zap size={14}/> {opp.matchScore}% match</span>
              </div>
              <div className="mt-4 flex gap-2">
-               <button className="flex-1 bg-primary text-white text-sm py-2 rounded">Apply Now</button>
+               <button onClick={() => openDetail(opp)} className="flex-1 bg-primary text-white text-sm py-2 rounded">View Details</button>
              </div>
           </div>
         ))}
+        {opportunities.length === 0 && !isLoadingOpps && (
+          <div className="col-span-2 text-center text-textSub py-8">No saved opportunities yet. Explore to find matches!</div>
+        )}
       </div>
     </motion.div>
   );
@@ -699,7 +860,9 @@ export default function DishaPrototype() {
              </div>
              <div className="flex gap-3">
                <button onClick={() => setIsEditingProfile(false)} className="px-4 py-2 border border-panel text-textSub hover:text-textMain rounded transition-colors text-sm">Cancel</button>
-               <button onClick={() => setIsEditingProfile(false)} className="px-4 py-2 bg-primary text-white rounded transition-colors text-sm shadow-[0_0_15px_rgba(193,59,42,0.3)]">Save Changes</button>
+               <button onClick={() => {
+                 handleSaveProfile().then(() => setIsEditingProfile(false));
+               }} className="px-4 py-2 bg-primary text-white rounded transition-colors text-sm shadow-[0_0_15px_rgba(193,59,42,0.3)]">Save Changes</button>
              </div>
           </div>
           
@@ -1090,8 +1253,11 @@ export default function DishaPrototype() {
           </button>
           <button 
             onClick={() => {
-              if (onboardingStep < 6) setOnboardingStep(onboardingStep + 1);
-              else setActiveTab("Dashboard");
+              if (onboardingStep < 6) {
+                setOnboardingStep(onboardingStep + 1);
+              } else {
+                handleSaveProfile().then(() => setActiveTab("Dashboard"));
+              }
             }}
             className="px-8 py-2 bg-primary hover:bg-primary/90 text-white rounded font-medium flex items-center gap-2 transition-all shadow-[0_0_15px_rgba(193,59,42,0.3)]"
           >
@@ -1227,22 +1393,24 @@ export default function DishaPrototype() {
                   <div className="absolute top-4 right-4 text-xs text-secondary border border-secondary/30 px-2 py-1 rounded font-mono">
                     LAST CHECK: 18M AGO
                   </div>
-                  <div className="text-5xl font-light text-secondary mb-2">92</div>
-                  <div className="text-xs uppercase tracking-widest text-textSub">Overall Trust Score</div>
+                  <div className="text-5xl font-light text-secondary mb-2">{heroOpp?.trustScore ?? "–"}</div>
+                  <div className="text-xs uppercase tracking-widest text-textSub">Overall Trust Score — Live from Backend</div>
                   
                   <div className="space-y-4 mt-6">
-                    <div className="flex justify-between items-center text-sm">
-                      <span className="text-textSub">Source Credibility</span>
-                      <span className="text-textMain font-mono">95%</span>
-                    </div>
-                    <div className="flex justify-between items-center text-sm">
-                      <span className="text-textSub">Field Completeness</span>
-                      <span className="text-textMain font-mono">90%</span>
-                    </div>
-                    <div className="flex justify-between items-center text-sm">
-                      <span className="text-textSub">Cross-source Agreement</span>
-                      <span className="text-textMain font-mono">94%</span>
-                    </div>
+                    {Object.keys(trustBreakdown).length > 0 ? (
+                      Object.entries(trustBreakdown).map(([key, val]) => (
+                        <div key={key} className="flex justify-between items-center text-sm">
+                          <span className="text-textSub capitalize">{key.replace(/_/g, ' ')}</span>
+                          <span className="text-textMain font-mono">{Math.round(Number(val))}%</span>
+                        </div>
+                      ))
+                    ) : (
+                      <>
+                        <div className="flex justify-between items-center text-sm"><span className="text-textSub">Source Credibility</span><span className="text-textMain font-mono">Loading…</span></div>
+                        <div className="flex justify-between items-center text-sm"><span className="text-textSub">Field Completeness</span><span className="text-textMain font-mono">Loading…</span></div>
+                        <div className="flex justify-between items-center text-sm"><span className="text-textSub">Cross-source Agreement</span><span className="text-textMain font-mono">Loading…</span></div>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -1302,7 +1470,7 @@ export default function DishaPrototype() {
 <Map className="text-primary" size={32} />
 Readiness Roadmap
                     </h2>
-                    <p className="text-sm text-textSub mt-2">Bridging the gap for: {opportunityData.title}</p>
+                    <p className="text-sm text-textSub mt-2">Bridging the gap for: {selectedOpp?.title}</p>
                   </div>
                   <button onClick={() => setDrawerOpen("none")} className="text-textSub hover:text-textMain">
                     <X size={24} />
@@ -1312,48 +1480,56 @@ Readiness Roadmap
                 <div className="relative">
                   <div className="absolute left-6 top-10 bottom-10 w-0.5 bg-base border-l border-dashed border-textSub/30"></div>
                   
+                  {isLoadingRoadmap && (
+                    <div className="flex items-center gap-3 text-textSub py-8">
+                      <Loader2 className="animate-spin" size={20} /> Generating your personalized roadmap…
+                    </div>
+                  )}
+
                   <div className="space-y-12">
+                    {/* Entry node */}
                     <div className="relative flex gap-8 items-start">
                       <div className="w-12 h-12 rounded-full bg-success/20 border border-success flex items-center justify-center shrink-0 z-10">
                         <CheckCircle2 className="text-success" size={20} />
                       </div>
                       <div className="pt-2">
                         <h3 className="text-lg font-medium text-textMain">Current Profile</h3>
-                        <p className="text-sm text-textSub mt-1">Python, Machine Learning basics confirmed.</p>
+                        <p className="text-sm text-textSub mt-1">Skills confirmed from your profile.</p>
                       </div>
                     </div>
 
-                    <div className="relative flex gap-8 items-start">
-                      <div className="w-12 h-12 rounded-full bg-base border border-primary flex items-center justify-center shrink-0 z-10 shadow-[0_0_15px_rgba(193,59,42,0.4)]">
-                        <span className="text-primary font-bold">1</span>
-                      </div>
-                      <div className="bg-base border border-panel rounded-lg p-6 flex-1">
-                        <h3 className="text-lg font-medium text-textMain text-primary">Learn Basic Deployment (Gap)</h3>
-                        <p className="text-sm text-textSub mt-2 mb-4">Estimated effort: 12 hours. Required for hackathon project submission.</p>
-                        <div className="flex gap-3">
-                          <button className="px-4 py-2 bg-panel border border-textSub/20 text-xs rounded hover:text-white transition-colors">Course: Intro to Docker</button>
-                          <button className="px-4 py-2 bg-panel border border-textSub/20 text-xs rounded hover:text-white transition-colors">Tutorial: Vercel/Heroku</button>
+                    {/* Live roadmap steps from backend */}
+                    {roadmapSteps.map((step: any, i: number) => (
+                      <div key={i} className="relative flex gap-8 items-start">
+                        <div className="w-12 h-12 rounded-full bg-base border border-primary flex items-center justify-center shrink-0 z-10 shadow-[0_0_15px_rgba(193,59,42,0.4)]">
+                          <span className="text-primary font-bold">{i + 1}</span>
+                        </div>
+                        <div className="bg-base border border-panel rounded-lg p-6 flex-1">
+                          <h3 className="text-lg font-medium text-primary">{step.title || step.skill || `Step ${i + 1}`}</h3>
+                          {step.skill && <span className="text-xs bg-risk/10 border border-risk/20 text-risk px-2 py-0.5 rounded mb-2 inline-block">Gap: {step.skill}</span>}
+                          <p className="text-sm text-textSub mt-2 mb-4">{step.description || ""}{step.estimated_hours ? ` ~${step.estimated_hours}h` : ""}</p>
+                          {step.resource_url && (
+                            <a href={step.resource_url} target="_blank" rel="noopener noreferrer" className="px-4 py-2 bg-panel border border-textSub/20 text-xs rounded hover:border-primary transition-colors inline-flex items-center gap-1">
+                              <ExternalLink size={12} /> {step.learning_resource || "Open Resource"}
+                            </a>
+                          )}
                         </div>
                       </div>
-                    </div>
+                    ))}
 
-                    <div className="relative flex gap-8 items-start">
-                      <div className="w-12 h-12 rounded-full bg-base border border-textSub flex items-center justify-center shrink-0 z-10 text-textSub">
-                        <span className="font-bold">2</span>
-                      </div>
-                      <div className="bg-base border border-panel/50 opacity-60 rounded-lg p-6 flex-1">
-                        <h3 className="text-lg font-medium text-textMain">Complete Beginner ML Project</h3>
-                        <p className="text-sm text-textSub mt-1">Apply deployment skills in a low-stakes environment.</p>
-                      </div>
-                    </div>
+                    {/* Fallback if no steps loaded yet */}
+                    {roadmapSteps.length === 0 && !isLoadingRoadmap && (
+                      <div className="text-textSub text-sm">No skill gaps detected — you are ready for this opportunity!</div>
+                    )}
 
+                    {/* Target node */}
                     <div className="relative flex gap-8 items-start">
                       <div className="w-12 h-12 rounded-full bg-base border border-textSub flex items-center justify-center shrink-0 z-10 text-textSub">
                         <Target size={20} />
                       </div>
                       <div className="pt-2">
                         <h3 className="text-lg font-medium text-textMain">Target Opportunity</h3>
-                        <p className="text-sm text-textSub mt-1">{opportunityData.title}</p>
+                        <p className="text-sm text-textSub mt-1">{heroOpp?.title ?? ""}</p>
                       </div>
                     </div>
                   </div>
